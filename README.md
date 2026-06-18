@@ -1,6 +1,6 @@
 # claude-rate-retry
 
-A Claude Code hook that helps you recover from `rate_limit` API errors — so when the server throttles your session, your **next message automatically carries "continue where you left off" context** and you don't have to re-explain anything or type "繼續" by hand.
+A Claude Code hook that helps you recover from `rate_limit` API errors — so when the server throttles your session, your **next message automatically carries "continue where you left off" context** and you don't have to re-explain anything or manually tell it to continue.
 
 > **What it is — and isn't.** Claude Code's `StopFailure` event is *side-effect only*: the [docs](https://code.claude.com/docs/en/hooks) state its "output and exit code are ignored" and it **cannot block**. So this tool cannot pause your session and silently resume on its own. What it *does* is record a flag the instant a `rate_limit` error ends a turn, and then — the next time **you** send any message — inject the resume context for you. Recovery is **assisted**, not fully automatic. If you want a layer that truly auto-resumes without you sending a message, you need an external wrapper (see [claude-auto-retry](https://github.com/cheapestinference/claude-auto-retry)); this hook composes fine with it.
 
@@ -83,6 +83,7 @@ Notes:
 - `BACKOFF_FACTOR` escalates the wait only when the **same session** hits `rate_limit` repeatedly before you resume.
 - Keep `MAX_WAIT_MS` under **30000**. `UserPromptSubmit` hooks have a 30-second default timeout; if you raise the cap, also raise the hook's `timeout` in `settings.json`.
 - The flag is **session-scoped**: a `rate_limit` in session A will not inject context into an unrelated session B.
+- If your next message is itself a continue-style prompt (`continue` / `go on` / `proceed` / `繼續` / `继续`), the hook just clears the flag and skips the extra context injection, so you never get a double "continue".
 
 ## Debug
 
