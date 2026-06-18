@@ -1,21 +1,26 @@
 # claude-rate-retry
 
-A Claude Code hook that automatically handles `rate_limit` API errors — no more manually typing "繼續" every time the server throttles your session.
+A Claude Code hook that helps you recover from `rate_limit` API errors — so when the server throttles your session, your **next message automatically carries "continue where you left off" context** and you don't have to re-explain anything or type "繼續" by hand.
+
+> **What it is — and isn't.** Claude Code's `StopFailure` event is *side-effect only*: the [docs](https://code.claude.com/docs/en/hooks) state its "output and exit code are ignored" and it **cannot block**. So this tool cannot pause your session and silently resume on its own. What it *does* is record a flag the instant a `rate_limit` error ends a turn, and then — the next time **you** send any message — inject the resume context for you. Recovery is **assisted**, not fully automatic. If you want a layer that truly auto-resumes without you sending a message, you need an external wrapper (see [claude-auto-retry](https://github.com/cheapestinference/claude-auto-retry)); this hook composes fine with it.
 
 ## How it works
 
-Claude Code has a built-in [Hooks system](https://code.claude.com/docs/en/hooks) with a dedicated `StopFailure` event that fires when a turn ends due to an API error. This project uses two hooks:
+Claude Code has a built-in [Hooks system](https://code.claude.com/docs/en/hooks). This project uses two hooks that share one flag file:
 
 ```
-rate_limit error hits
+rate_limit error ends a turn
   → StopFailure(rate_limit) fires
-  → hook waits with exponential backoff
-  → writes a flag file
-  → next time you send any message
+  → hook writes a flag file (session id + timestamp)   ← side effect only
+        … you send your next message …
   → UserPromptSubmit fires, reads the flag
-  → injects "continue" context automatically
-  → Claude resumes where it left off
+  → (optionally waits out a short backoff, capped < 30s)
+  → injects "continue" context via additionalContext
+  → clears the flag
+  → Claude resumes the interrupted task on the message you just sent
 ```
+
+(Note the indentation: the only step that happens without you is writing the flag. The resume rides on **your next message** — that's the "assisted, not automatic" part.)
 
 No binary patching. No tmux required. No workflow change. Works transparently inside VS Code.
 
@@ -49,27 +54,35 @@ Then **restart VS Code** (or reload your Claude Code session).
 1. Copies `.claude/hooks/rate-limit-retry.mjs` → `~/.claude/hooks/`
 2. Merges `StopFailure` and `UserPromptSubmit` hooks into `~/.claude/settings.json`
    - Creates the file if it doesn't exist
+   - **Backs it up first** (`settings.json.rate-retry-bak.<timestamp>`) and restores the backup if the merge fails
    - Skips entries that are already present (idempotent)
    - Never removes existing hooks from other tools
 
 ## Uninstall
 
 ```bash
-./uninstall.sh
+./uninstall.sh            # remove hook + settings; ask before deleting flag/log
+./uninstall.sh --purge    # also delete flag/log, no prompt (safe for non-interactive use)
 ```
 
 Removes the hook script and cleans its entries from `settings.json`. Your other hooks are untouched.
 
 ## Configuration
 
-Edit `~/.claude/hooks/rate-limit-retry.mjs` and adjust the constants at the top:
+Edit `~/.claude/hooks/rate-limit-retry.mjs` and adjust the exported constants near the top:
 
 ```js
-const INITIAL_WAIT_MS = 5000;   // initial backoff before retry (ms)
-const BACKOFF_FACTOR  = 1.5;    // multiplier for each consecutive hit
-const MAX_WAIT_MS     = 60000;  // cap (ms)
-const FLAG_TTL_MS     = 5 * 60 * 1000; // how long the flag stays valid
+export const INITIAL_WAIT_MS = 5000;            // backoff before the first retry (ms)
+export const BACKOFF_FACTOR  = 1.5;             // multiplier for consecutive hits in one session
+export const MAX_WAIT_MS      = 25000;          // cap (ms) — kept below UserPromptSubmit's 30s timeout
+export const FLAG_TTL_MS      = 5 * 60 * 1000;  // how long the flag stays actionable (ms)
 ```
+
+Notes:
+- The backoff is applied in the **UserPromptSubmit** hook (the only one that can actually wait). It only sleeps the *remainder* of the window — if you took longer than `INITIAL_WAIT_MS` to send your next message, it waits nothing.
+- `BACKOFF_FACTOR` escalates the wait only when the **same session** hits `rate_limit` repeatedly before you resume.
+- Keep `MAX_WAIT_MS` under **30000**. `UserPromptSubmit` hooks have a 30-second default timeout; if you raise the cap, also raise the hook's `timeout` in `settings.json`.
+- The flag is **session-scoped**: a `rate_limit` in session A will not inject context into an unrelated session B.
 
 ## Debug
 
@@ -79,11 +92,19 @@ Enable verbose logging to stderr:
 export CLAUDE_SHIM_DEBUG=1
 ```
 
-Logs are always written to `~/.claude/rate-limit-retry.log`.
+Logs are always written to `~/.claude/rate-limit-retry.log` regardless of the flag.
+
+## Test
+
+```bash
+npm test        # or: node --test
+```
+
+Unit tests cover the backoff/flag state machine (`computeWaitMs`, `buildFlag`, `evaluateResume`, prompt detection, input parsing) without touching the filesystem.
 
 ## Headroom integration note
 
-If you use Headroom, install it **before** this tool. Headroom writes a timestamped backup of `settings.json` during its install; running `install.sh` after ensures your rate-retry hooks land on top of Headroom's changes cleanly.
+If you use Headroom, install it **before** this tool. Headroom writes a timestamped backup of `settings.json` during its install; running `install.sh` after ensures your rate-retry hooks land on top of Headroom's changes cleanly. (This tool also makes its own backup before merging.)
 
 ## License
 

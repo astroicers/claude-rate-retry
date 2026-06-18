@@ -1,0 +1,14 @@
+{
+  "name": "claude-rate-retry",
+  "version": "0.1.0",
+  "description": "Claude Code hook that assists recovery from rate_limit API errors",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

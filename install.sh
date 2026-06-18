@@ -14,59 +14,73 @@ warn() { echo -e "${YELLOW}[install]${RESET} $*"; }
 # 1. 建立 hook 目錄
 mkdir -p "$HOOK_DIR"
 
-# 2. 複製 hook 腳本
+# 2. 複製 hook 腳本（來源在 repo 的 .claude/hooks/ 子目錄）
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-cp "$SCRIPT_DIR/rate-limit-retry.mjs" "$HOOK_SCRIPT"
+SRC_SCRIPT="$SCRIPT_DIR/.claude/hooks/rate-limit-retry.mjs"
+if [[ ! -f "$SRC_SCRIPT" ]]; then
+  warn "找不到來源腳本：$SRC_SCRIPT"
+  exit 1
+fi
+cp "$SRC_SCRIPT" "$HOOK_SCRIPT"
 chmod +x "$HOOK_SCRIPT"
 log "Hook 腳本已安裝到 $HOOK_SCRIPT"
+
+SNIPPET="$SCRIPT_DIR/settings-hooks-snippet.json"
+if [[ ! -f "$SNIPPET" ]]; then
+  warn "找不到設定範本：$SNIPPET"
+  exit 1
+fi
 
 # 3. 合併 settings.json
 if [[ ! -f "$SETTINGS_FILE" ]]; then
   log "建立新的 settings.json..."
-  cp "$SCRIPT_DIR/settings-hooks-snippet.json" "$SETTINGS_FILE"
+  cp "$SNIPPET" "$SETTINGS_FILE"
 else
   log "合併 hooks 設定到現有 settings.json..."
-  
+
+  # merge 前先備份，失敗時還原（避免半套狀態）
+  BACKUP_FILE="$SETTINGS_FILE.rate-retry-bak.$(date +%Y%m%d%H%M%S)"
+  cp "$SETTINGS_FILE" "$BACKUP_FILE"
+  log "已備份原設定到 $BACKUP_FILE"
+
   # 用 node 做 JSON merge（避免破壞現有設定）
-  node -e "
+  if node -e "
     const fs = require('fs');
-    const existing = JSON.parse(fs.readFileSync('$SETTINGS_FILE', 'utf8'));
-    const snippet = JSON.parse(fs.readFileSync('$SCRIPT_DIR/settings-hooks-snippet.json', 'utf8'));
-    
-    if (!existing.hooks) existing.hooks = {};
-    
-    // 合併 StopFailure
-    if (!existing.hooks.StopFailure) {
-      existing.hooks.StopFailure = snippet.hooks.StopFailure;
-    } else {
-      // 避免重複加入
-      const hasRetry = existing.hooks.StopFailure.some(g =>
-        g.hooks?.some(h => h.command?.includes('rate-limit-retry'))
+    let existing;
+    try {
+      existing = JSON.parse(fs.readFileSync('$SETTINGS_FILE', 'utf8'));
+    } catch (e) {
+      console.error('無法解析現有 settings.json：' + e.message);
+      process.exit(1);
+    }
+    const snippet = JSON.parse(fs.readFileSync('$SNIPPET', 'utf8'));
+
+    if (!existing.hooks || typeof existing.hooks !== 'object') existing.hooks = {};
+
+    for (const event of ['StopFailure', 'UserPromptSubmit']) {
+      if (!Array.isArray(existing.hooks[event])) {
+        existing.hooks[event] = snippet.hooks[event];
+        continue;
+      }
+      const hasRetry = existing.hooks[event].some(g =>
+        g && Array.isArray(g.hooks) && g.hooks.some(h => h && h.command && h.command.includes('rate-limit-retry'))
       );
-      if (!hasRetry) {
-        existing.hooks.StopFailure.push(...snippet.hooks.StopFailure);
+      if (hasRetry) {
+        console.log(event + ' hook 已存在，跳過');
       } else {
-        console.log('StopFailure hook 已存在，跳過');
+        existing.hooks[event].push(...snippet.hooks[event]);
       }
     }
-    
-    // 合併 UserPromptSubmit
-    if (!existing.hooks.UserPromptSubmit) {
-      existing.hooks.UserPromptSubmit = snippet.hooks.UserPromptSubmit;
-    } else {
-      const hasRetry = existing.hooks.UserPromptSubmit.some(g =>
-        g.hooks?.some(h => h.command?.includes('rate-limit-retry'))
-      );
-      if (!hasRetry) {
-        existing.hooks.UserPromptSubmit.push(...snippet.hooks.UserPromptSubmit);
-      } else {
-        console.log('UserPromptSubmit hook 已存在，跳過');
-      }
-    }
-    
+
     fs.writeFileSync('$SETTINGS_FILE', JSON.stringify(existing, null, 2));
     console.log('settings.json 更新完成');
-  "
+  "; then
+    log "settings.json 合併成功"
+  else
+    warn "合併失敗，已還原原設定（$BACKUP_FILE）"
+    cp "$BACKUP_FILE" "$SETTINGS_FILE"
+    exit 1
+  fi
 fi
 
 ok "安裝完成！"
