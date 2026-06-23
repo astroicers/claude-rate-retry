@@ -24,6 +24,7 @@ import {
   unlinkSync,
   mkdirSync,
   realpathSync,
+  readdirSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
@@ -37,7 +38,9 @@ export const FLAG_TTL_MS = 5 * 60 * 1000; // flag 多久內有效（ms）
 
 // ── 路徑 ───────────────────────────────────────────────────────────
 const CLAUDE_DIR = join(homedir(), ".claude");
-const FLAG_FILE = join(CLAUDE_DIR, "rate-limit-flag.json");
+// 每個 session 一個 flag 檔，避免多個並行 session 互相覆蓋同一個檔。
+const FLAG_DIR = join(CLAUDE_DIR, "rate-limit-flags");
+const LEGACY_FLAG_FILE = join(CLAUDE_DIR, "rate-limit-flag.json"); // 舊制單檔，遷移時清除
 const LOG_FILE = join(CLAUDE_DIR, "rate-limit-retry.log");
 
 const DEBUG = !!process.env.CLAUDE_SHIM_DEBUG;
@@ -133,6 +136,15 @@ export function parseInput(raw) {
   }
 }
 
+/**
+ * 由 session_id 算出 flag 檔名（不含目錄）。
+ * 過濾掉非 [A-Za-z0-9_-] 的字元，避免 path traversal；空值用 _unknown。
+ */
+export function flagFileName(sessionId) {
+  const safe = String(sessionId ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
+  return `${safe || "_unknown"}.json`;
+}
+
 // ── I/O 包裝（執行期才用到） ──────────────────────────────────────
 const ts = () => new Date().toISOString();
 
@@ -149,18 +161,20 @@ function log(msg) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function readFlagFile() {
+const flagPath = (sessionId) => join(FLAG_DIR, flagFileName(sessionId));
+
+function readFlagFile(sessionId) {
   try {
-    return JSON.parse(readFileSync(FLAG_FILE, "utf8"));
+    return JSON.parse(readFileSync(flagPath(sessionId), "utf8"));
   } catch {
     return null;
   }
 }
 
-function writeFlagFile(flag) {
+function writeFlagFile(sessionId, flag) {
   try {
-    mkdirSync(dirname(FLAG_FILE), { recursive: true });
-    writeFileSync(FLAG_FILE, JSON.stringify(flag, null, 2));
+    mkdirSync(FLAG_DIR, { recursive: true });
+    writeFileSync(flagPath(sessionId), JSON.stringify(flag, null, 2));
     return true;
   } catch (e) {
     log(`寫入 flag 失敗：${e.message}`);
@@ -168,11 +182,44 @@ function writeFlagFile(flag) {
   }
 }
 
-function clearFlagFile() {
+function clearFlagFile(sessionId) {
   try {
-    if (existsSync(FLAG_FILE)) unlinkSync(FLAG_FILE);
+    const p = flagPath(sessionId);
+    if (existsSync(p)) unlinkSync(p);
   } catch (e) {
     log(`清除 flag 失敗：${e.message}`);
+  }
+}
+
+/** 清掉過期的殘留 flag 檔（被遺棄的 session）＋ 舊制單檔。便宜，每次 prompt 跑一次。 */
+function sweepExpired(now, ttlMs = FLAG_TTL_MS) {
+  // 遷移：刪掉舊制的單一 flag 檔
+  try {
+    if (existsSync(LEGACY_FLAG_FILE)) unlinkSync(LEGACY_FLAG_FILE);
+  } catch {
+    /* ignore */
+  }
+  let files;
+  try {
+    files = readdirSync(FLAG_DIR);
+  } catch {
+    return; // 目錄還不存在，沒東西可掃
+  }
+  for (const name of files) {
+    if (!name.endsWith(".json")) continue;
+    const p = join(FLAG_DIR, name);
+    try {
+      const flag = JSON.parse(readFileSync(p, "utf8"));
+      const created = Number.isFinite(flag.created_at) ? flag.created_at : 0;
+      if (now - created > ttlMs) unlinkSync(p);
+    } catch {
+      // 壞掉/無法解析的殘檔，直接刪
+      try {
+        unlinkSync(p);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 
@@ -210,9 +257,10 @@ function emit(str) {
 
 // ── handlers ───────────────────────────────────────────────────────
 function handleStopFailure(input) {
-  const prev = readFlagFile();
+  const sessionId = input?.session_id ?? null;
+  const prev = readFlagFile(sessionId); // 只看自己 session 的舊 flag
   const flag = buildFlag(input, prev, Date.now());
-  writeFlagFile(flag);
+  writeFlagFile(sessionId, flag);
   log(
     `StopFailure：記錄 rate_limit flag（session=${flag.session_id}, count=${flag.count}, wait_ms=${flag.wait_ms}）`
   );
@@ -221,16 +269,18 @@ function handleStopFailure(input) {
 
 async function handleUserPromptSubmit(input) {
   const sessionId = input?.session_id ?? null;
-  const flag = readFlagFile();
+  sweepExpired(Date.now()); // 順手清掉被遺棄 session 的殘檔＋舊制單檔
+  const flag = readFlagFile(sessionId); // 只讀自己 session 的 flag
   const decision = evaluateResume(flag, sessionId, Date.now());
 
   if (decision.action === "none") return "";
   if (decision.action === "expired") {
     log("flag 已過期，清除");
-    clearFlagFile();
+    clearFlagFile(sessionId);
     return "";
   }
   if (decision.action === "wrong_session") {
+    // 每 session 獨立檔後實務上不會踩到，保留作為防線
     log(`flag 屬於 session ${flag.session_id}，非 ${sessionId}，保留不動`);
     return "";
   }
@@ -240,7 +290,7 @@ async function handleUserPromptSubmit(input) {
     log(`恢復前等待 ${decision.waitMs}ms`);
     await sleep(decision.waitMs);
   }
-  clearFlagFile();
+  clearFlagFile(sessionId);
 
   if (isContinuePrompt(input?.prompt)) {
     log("使用者已輸入繼續類 prompt，僅清除 flag");

@@ -6,7 +6,8 @@ set -euo pipefail
 
 HOOK_SCRIPT="$HOME/.claude/hooks/rate-limit-retry.mjs"
 SETTINGS_FILE="$HOME/.claude/settings.json"
-FLAG_FILE="$HOME/.claude/rate-limit-flag.json"
+FLAG_DIR="$HOME/.claude/rate-limit-flags"
+LEGACY_FLAG_FILE="$HOME/.claude/rate-limit-flag.json" # 舊制單檔
 LOG_FILE="$HOME/.claude/rate-limit-retry.log"
 
 PURGE=0
@@ -69,8 +70,9 @@ fi
 
 # 清除 flag 和 log
 do_purge() {
-  if [[ -f "$FLAG_FILE" ]]; then rm "$FLAG_FILE"; log "已移除 $FLAG_FILE"; fi
-  if [[ -f "$LOG_FILE"  ]]; then rm "$LOG_FILE";  log "已移除 $LOG_FILE";  fi
+  if [[ -d "$FLAG_DIR" ]];          then rm -rf "$FLAG_DIR";       log "已移除 $FLAG_DIR"; fi
+  if [[ -f "$LEGACY_FLAG_FILE" ]];  then rm "$LEGACY_FLAG_FILE";   log "已移除 $LEGACY_FLAG_FILE"; fi
+  if [[ -f "$LOG_FILE" ]];          then rm "$LOG_FILE";           log "已移除 $LOG_FILE"; fi
 }
 
 if [[ "$PURGE" == "1" ]]; then

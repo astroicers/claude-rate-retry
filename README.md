@@ -6,12 +6,12 @@ A Claude Code hook that helps you recover from `rate_limit` API errors — so wh
 
 ## How it works
 
-Claude Code has a built-in [Hooks system](https://code.claude.com/docs/en/hooks). This project uses two hooks that share one flag file:
+Claude Code has a built-in [Hooks system](https://code.claude.com/docs/en/hooks). This project uses two hooks coordinating through a **per-session** flag file (`~/.claude/rate-limit-flags/<session-id>.json`), so multiple Claude Code windows open at once never clobber each other:
 
 ```
 rate_limit error ends a turn
   → StopFailure(rate_limit) fires
-  → hook writes a flag file (session id + timestamp)   ← side effect only
+  → hook writes a per-session flag file (rate-limit-flags/<id>.json)  ← side effect only
         … you send your next message …
   → UserPromptSubmit fires, reads the flag
   → (optionally waits out a short backoff, capped < 30s)
@@ -23,6 +23,11 @@ rate_limit error ends a turn
 (Note the indentation: the only step that happens without you is writing the flag. The resume rides on **your next message** — that's the "assisted, not automatic" part.)
 
 No binary patching. No tmux required. No workflow change. Works transparently inside VS Code.
+
+## Limitations
+
+- **Transient server `rate_limit` only.** This handles the "Server is temporarily limiting requests (not your usage limit)" errors. It does **not** bypass **"You've hit your usage limit"** — when your plan's quota is exhausted, even a perfectly-injected resume will just fail again until the quota resets. Different problem, different fix.
+- **Resume rides on the same session's next message.** Recovery happens when *that* rate-limited session submits its next prompt. If you abandon a rate-limited window and never message it again, its flag simply expires (`FLAG_TTL_MS`) and is swept — another window won't pick it up (by design, to avoid cross-session contamination).
 
 ## Compatibility
 
@@ -82,7 +87,7 @@ Notes:
 - The backoff is applied in the **UserPromptSubmit** hook (the only one that can actually wait). It only sleeps the *remainder* of the window — if you took longer than `INITIAL_WAIT_MS` to send your next message, it waits nothing.
 - `BACKOFF_FACTOR` escalates the wait only when the **same session** hits `rate_limit` repeatedly before you resume.
 - Keep `MAX_WAIT_MS` under **30000**. `UserPromptSubmit` hooks have a 30-second default timeout; if you raise the cap, also raise the hook's `timeout` in `settings.json`.
-- The flag is **session-scoped**: a `rate_limit` in session A will not inject context into an unrelated session B.
+- Flags are **per-session files** (`~/.claude/rate-limit-flags/<session-id>.json`): each Claude Code window has its own flag, so several windows can be rate-limited at once without overwriting each other, and a `rate_limit` in session A never injects context into session B. Abandoned flags are swept once they pass `FLAG_TTL_MS`.
 - If your next message is itself a continue-style prompt (`continue` / `go on` / `proceed` / `繼續` / `继续`), the hook just clears the flag and skips the extra context injection, so you never get a double "continue".
 
 ## Debug

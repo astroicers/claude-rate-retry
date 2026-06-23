@@ -14,6 +14,7 @@ import {
   isContinuePrompt,
   parseInput,
   buildUserPromptOutput,
+  flagFileName,
 } from "../.claude/hooks/rate-limit-retry.mjs";
 
 test("computeWaitMs：第一次為基準，之後依倍率升階並受上限約束", () => {
@@ -135,6 +136,29 @@ test("parseInput：合法 JSON / 空字串 / 壞 JSON", () => {
   assert.deepEqual(parseInput('{"session_id":"x"}'), { session_id: "x" });
   assert.deepEqual(parseInput(""), {});
   assert.deepEqual(parseInput("not json"), {});
+});
+
+test("flagFileName：正常 UUID 原樣保留並加 .json", () => {
+  assert.equal(
+    flagFileName("9d6ae72d-2dff-41e2-ab9b-68522bcc739a"),
+    "9d6ae72d-2dff-41e2-ab9b-68522bcc739a.json"
+  );
+});
+
+test("flagFileName：null/空/undefined → _unknown.json", () => {
+  assert.equal(flagFileName(null), "_unknown.json");
+  assert.equal(flagFileName(undefined), "_unknown.json");
+  assert.equal(flagFileName(""), "_unknown.json");
+});
+
+test("flagFileName：危險字元被消毒，無法 path traversal", () => {
+  // 斜線、點、空白等都換成 _，結果檔名不含 / 或 ..
+  for (const bad of ["../../etc/passwd", "a/b", "..", "a b", "xy"]) {
+    const name = flagFileName(bad);
+    assert.ok(!name.includes("/"), `不應含 /：${name}`);
+    assert.ok(!name.includes(".."), `不應含 ..：${name}`);
+    assert.match(name, /^[A-Za-z0-9_-]+\.json$/, `檔名需安全：${name}`);
+  }
 });
 
 test("buildUserPromptOutput：符合 UserPromptSubmit additionalContext 契約", () => {
