@@ -1,5 +1,12 @@
 # claude-rate-retry
 
+> [!WARNING]
+> **Deprecated & archived.** Claude Code retries transient rate-limit errors itself — better than this hook ever could. The real fix is two env vars in `~/.claude/settings.json` (then restart), no hook needed:
+> ```json
+> { "env": { "CLAUDE_CODE_MAX_RETRIES": "15", "CLAUDE_CODE_RETRY_WATCHDOG": "1" } }
+> ```
+> `CLAUDE_CODE_RETRY_WATCHDOG=1` retries `429`/`529` capacity errors **indefinitely** (the "Server is temporarily limiting requests" case, common with many parallel windows). This hook is superseded: its `StopFailure` event fires only *after* those built-in retries are already exhausted and it cannot re-send the request — all it can do is inject "continue" context onto your next message. **Neither** approach helps a real **usage-limit (quota)** exhaustion ("You've hit your usage limit") — that only clears with time or a plan upgrade. See [Claude Code error reference](https://code.claude.com/docs/en/errors). Kept public for reference only.
+
 A Claude Code hook that helps you recover from `rate_limit` API errors — so when the server throttles your session, your **next message automatically carries "continue where you left off" context** and you don't have to re-explain anything or manually tell it to continue.
 
 > **What it is — and isn't.** Claude Code's `StopFailure` event is *side-effect only*: the [docs](https://code.claude.com/docs/en/hooks) state its "output and exit code are ignored" and it **cannot block**. So this tool cannot pause your session and silently resume on its own. What it *does* is record a flag the instant a `rate_limit` error ends a turn, and then — the next time **you** send any message — inject the resume context for you. Recovery is **assisted**, not fully automatic. If you want a layer that truly auto-resumes without you sending a message, you need an external wrapper (see [claude-auto-retry](https://github.com/cheapestinference/claude-auto-retry)); this hook composes fine with it.

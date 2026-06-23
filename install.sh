@@ -11,6 +11,11 @@ log()  { echo -e "${CYAN}[install]${RESET} $*"; }
 ok()   { echo -e "${GREEN}[install]${RESET} $*"; }
 warn() { echo -e "${YELLOW}[install]${RESET} $*"; }
 
+# 0. Deprecation 警告（不擋安裝，但明白告知已被內建功能取代）
+warn "DEPRECATED：Claude Code 已內建 retry。建議改用 ~/.claude/settings.json 的"
+warn "  env.CLAUDE_CODE_RETRY_WATCHDOG=1 + CLAUDE_CODE_MAX_RETRIES=15（見 README）。"
+warn "  此 hook 已不再建議安裝；以下仍會繼續執行。"
+
 # 1. 建立 hook 目錄
 mkdir -p "$HOOK_DIR"
 
