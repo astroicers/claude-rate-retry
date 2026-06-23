@@ -4,6 +4,24 @@ A Claude Code hook that helps you recover from `rate_limit` API errors — so wh
 
 > **What it is — and isn't.** Claude Code's `StopFailure` event is *side-effect only*: the [docs](https://code.claude.com/docs/en/hooks) state its "output and exit code are ignored" and it **cannot block**. So this tool cannot pause your session and silently resume on its own. What it *does* is record a flag the instant a `rate_limit` error ends a turn, and then — the next time **you** send any message — inject the resume context for you. Recovery is **assisted**, not fully automatic. If you want a layer that truly auto-resumes without you sending a message, you need an external wrapper (see [claude-auto-retry](https://github.com/cheapestinference/claude-auto-retry)); this hook composes fine with it.
 
+## First, tune Claude Code's built-in retry (the primary lever)
+
+Claude Code **already** auto-retries transient API failures — server errors, `overloaded`/`529`, request timeouts, `429` throttles, dropped connections — **up to 10× with exponential backoff** (`Retrying in Ns · attempt x/y`). When you actually *see* a rate-limit error, those retries were already exhausted. So tune them first — set these in `~/.claude/settings.json` and **restart** Claude Code:
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_MAX_RETRIES": "15",
+    "CLAUDE_CODE_RETRY_WATCHDOG": "1"
+  }
+}
+```
+
+- [`CLAUDE_CODE_MAX_RETRIES`](https://code.claude.com/docs/en/env-vars) — retry attempts (default 10, capped at 15).
+- [`CLAUDE_CODE_RETRY_WATCHDOG`](https://code.claude.com/docs/en/env-vars) — set to `1` to retry `429`/`529` **capacity** errors *indefinitely* instead of giving up. This is the real fix for "Server is temporarily limiting requests" when you run many parallel windows (see [errors reference](https://code.claude.com/docs/en/errors)).
+
+**This hook does not retry.** The `StopFailure` event fires only *after* those built-in retries have failed and the turn has ended; it cannot re-send the request. All this hook adds is "continue" context on your *next* message. Treat it as a small convenience on top of the settings above — not a replacement — and note that **neither** helps a genuine **usage-limit (quota)** exhaustion, which only clears with time or a plan upgrade.
+
 ## How it works
 
 Claude Code has a built-in [Hooks system](https://code.claude.com/docs/en/hooks). This project uses two hooks coordinating through a **per-session** flag file (`~/.claude/rate-limit-flags/<session-id>.json`), so multiple Claude Code windows open at once never clobber each other:
